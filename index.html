@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+    <title>Event QR Scanner</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 0;
+            padding: 20px;
+            background: #121212;
+            color: white;
+            text-align: center;
+        }
+        video {
+            width: 100%;
+            max-width: 500px;
+            margin: 10px auto;
+            border-radius: 10px;
+            background: #000;
+        }
+        #result {
+            margin-top: 20px;
+            padding: 15px;
+            border-radius: 10px;
+            display: none;
+        }
+        .success {
+            background: #1e4620;
+            color: #4caf50;
+        }
+        .error {
+            background: #4a1e1e;
+            color: #ef5350;
+        }
+        button {
+            background: #4caf50;
+            color: white;
+            padding: 12px;
+            border: none;
+            border-radius: 8px;
+            width: 80%;
+            margin: 10px auto;
+            cursor: pointer;
+            font-size: 16px;
+        }
+        .status {
+            background: #333;
+            padding: 10px;
+            border-radius: 8px;
+            margin: 10px auto;
+            font-size: 14px;
+            max-width: 80%;
+        }
+        .stats {
+            background: #2a2a2a;
+            padding: 10px;
+            border-radius: 8px;
+            margin-bottom: 15px;
+        }
+        .stats-number {
+            font-size: 32px;
+            font-weight: bold;
+            color: #4caf50;
+        }
+        .url-input {
+            width: 90%;
+            padding: 10px;
+            margin: 10px auto;
+            background: #333;
+            border: 1px solid #555;
+            border-radius: 8px;
+            color: white;
+            font-size: 14px;
+            font-family: monospace;
+        }
+        .warning {
+            background: #4a3a1e;
+            color: #ffb74d;
+            padding: 10px;
+            border-radius: 8px;
+            margin: 10px auto;
+            font-size: 12px;
+        }
+    </style>
+</head>
+<body>
+    <h1>📷 Event QR Scanner</h1>
+    <div class="stats">
+        <div class="stats-number" id="checkInCount">0</div>
+        <div>Checked In</div>
+    </div>
+
+    <label style="font-size: 14px;">Your Apps Script URL:</label>
+    <input type="text" id="apiUrl" class="url-input" placeholder="https://script.google.com/macros/s/.../exec">
+    <button onclick="saveApiUrl()">Save URL</button>
+    <div class="warning" id="warningMsg" style="display: none;"></div>
+
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="canvas" style="display: none;"></canvas>
+
+    <div id="result"></div>
+    <div class="status" id="status">Ready to scan</div>
+    <button onclick="closeWindow()">Close Scanner</button>
+
+    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+    <script>
+        let video = document.getElementById('video');
+        let canvas = document.getElementById('canvas');
+        let context = canvas.getContext('2d');
+        let scanning = true;
+        let stream = null;
+        let animationId = null;
+        let API_URL = localStorage.getItem('eventApiUrl') || '';
+
+        const statusDiv = document.getElementById('status');
+        const resultDiv = document.getElementById('result');
+        const apiUrlInput = document.getElementById('apiUrl');
+        const warningMsg = document.getElementById('warningMsg');
+
+        // Load saved URL
+        if (API_URL) {
+            apiUrlInput.value = API_URL;
+        }
+
+        function saveApiUrl() {
+            API_URL = apiUrlInput.value.trim();
+            if (API_URL) {
+                localStorage.setItem('eventApiUrl', API_URL);
+                warningMsg.style.display = 'none';
+                statusDiv.innerHTML = "✅ API URL saved. Starting camera...";
+                startCamera();
+            } else {
+                warningMsg.innerHTML = "⚠️ Please enter your Apps Script URL";
+                warningMsg.style.display = 'block';
+            }
+        }
+
+        async function updateStats() {
+            if (!API_URL) return;
+            try {
+                const response = await fetch(API_URL + '?action=getCount');
+                const data = await response.json();
+                document.getElementById('checkInCount').innerText = data.count || 0;
+            } catch(err) {
+                console.log('Stats error:', err);
+            }
+        }
+
+        updateStats();
+        setInterval(updateStats, 30000);
+
+        async function startCamera() {
+            if (!API_URL) {
+                statusDiv.innerHTML = "⚠️ Please enter your Apps Script URL above and click Save";
+                return;
+            }
+
+            statusDiv.innerHTML = "Requesting camera...";
+            statusDiv.style.background = "#333";
+
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+            }
+            if (animationId) {
+                cancelAnimationFrame(animationId);
+            }
+
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: { exact: "environment" } }
+                });
+                video.srcObject = stream;
+                await video.play();
+                statusDiv.innerHTML = "✅ Camera ready. Scan QR code.";
+                statusDiv.style.background = "#1e4620";
+                scanning = true;
+                scanFrame();
+            } catch(err1) {
+                console.log("Back camera failed:", err1);
+                try {
+                    stream = await navigator.mediaDevices.getUserMedia({ video: true });
+                    video.srcObject = stream;
+                    await video.play();
+                    statusDiv.innerHTML = "✅ Camera ready. Scan QR code.";
+                    statusDiv.style.background = "#1e4620";
+                    scanning = true;
+                    scanFrame();
+                } catch(err2) {
+                    console.error("Camera error:", err2);
+                    statusDiv.innerHTML = "❌ Camera error: " + (err2.message || "Please check permissions");
+                    statusDiv.style.background = "#4a1e1e";
+                }
+            }
+        }
+
+        function scanFrame() {
+            if (!scanning) return;
+
+            if (video.readyState === video.HAVE_ENOUGH_DATA && video.videoWidth > 0 && video.videoHeight > 0) {
+                canvas.width = video.videoWidth;
+                canvas.height = video.videoHeight;
+                context.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+                const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
+                const code = jsQR(imageData.data, imageData.width, imageData.height, {
+                    inversionAttempts: "dontInvert",
+                });
+
+                if (code) {
+                    scanning = false;
+                    processQRCode(code.data);
+                    return;
+                }
+            }
+            animationId = requestAnimationFrame(scanFrame);
+        }
+
+        async function processQRCode(qrText) {
+            statusDiv.innerHTML = "⏳ Processing: " + qrText;
+            resultDiv.style.display = "block";
+
+            try {
+                const response = await fetch(API_URL + '?qrCode=' + encodeURIComponent(qrText));
+                const data = await response.json();
+
+                resultDiv.className = data.success ? "success" : "error";
+                resultDiv.innerHTML = data.message;
+                statusDiv.innerHTML = data.success ? "✅ " + data.message : "❌ " + data.message;
+
+                if (data.success) updateStats();
+
+                setTimeout(() => {
+                    resultDiv.style.display = "none";
+                    scanning = true;
+                    scanFrame();
+                }, 3000);
+
+            } catch(err) {
+                console.error("Fetch error:", err);
+                resultDiv.className = "error";
+                resultDiv.innerHTML = "Network error: Cannot reach server";
+                statusDiv.innerHTML = "❌ Network error";
+
+                setTimeout(() => {
+                    resultDiv.style.display = "none";
+                    scanning = true;
+                    scanFrame();
+                }, 3000);
+            }
+        }
+
+        function closeWindow() {
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+            }
+            if (animationId) {
+                cancelAnimationFrame(animationId);
+            }
+            window.close();
+        }
+
+        // If URL was already saved, start camera automatically
+        if (API_URL) {
+            startCamera();
+        } else {
+            statusDiv.innerHTML = "📝 Please enter your Apps Script URL above and click Save";
+        }
+    </script>
+</body>
+</html>
